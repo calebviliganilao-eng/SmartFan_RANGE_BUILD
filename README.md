@@ -123,3 +123,5 @@ Convert an ordinary 3-speed mechanical fan into a smart, voice-controlled IoT ap
 1. **Physical High Speed:** Press button on `GPIO17` → Relay 3 turns **ON** and AWS Thing Shadow updates `powerlevel` to `100`.
 2. **Physical OFF:** Press button on `GPIO19` → All relays turn **OFF** and AWS Thing Shadow updates `powerlevel` to `0`.
 3. **Alexa Voice Command:** In the Alexa Developer Console simulator, type **`set smart fan to 50`** → Middle relay (`GPIO33`) turns **ON** and AWS Thing Shadow updates `powerlevel` to `66`.
+
+---
