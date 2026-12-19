@@ -1,110 +1,125 @@
-# ESP32 Smart Fan — Fan speed request diagnostics and relay-step mappings
+# A Voice-Controlled Smart Fan — ESP32, AWS IoT Core & Amazon Alexa
 
-## Build fix for `sinricpro_fan_send_range_value_event` integer/string mismatch
+Convert an ordinary 3-speed mechanical fan into a smart, voice-controlled IoT appliance using an **ESP32**, **AWS IoT Core**, **AWS Lambda**, and an **Amazon Alexa Smart Home Skill**. Control the fan speed using either its physical buttons or Alexa voice commands, with bi-directional state synchronization via AWS IoT Device Shadows.
 
-The preceding release declared an optional `sinricpro_fan_send_range_value_event` with a speculative three-argument signature ending in `int`. It then passed `SINRICPRO_CAUSE_PHYSICAL_INTERACTION`, which is a `const char *`, causing the GCC error:
+> For detailed cloud architecture, AWS CLI setup, Lambda logic, firmware APIs, and test cases, see [Documentation](docs/DOCUMENTATION.md).
 
-```
-error: passing argument 3 of 'sinricpro_fan_send_range_value_event' makes integer from pointer without a cast
-```
+---
 
-**This release removes the unverified event API entirely.** Physical buttons report the selected level through the **documented** `sinricpro_fan_send_power_level_event(device, percentage, cause)` API, so the firmware can compile with the pinned SinricPro ESP-IDF v1.3.0 component. The optional **incoming** `sinricpro_fan_on_range_value` callback is still detected at runtime if the installed library supplies it. The pinned v1.3.0 Fan component may not support incoming `setRangeValue`: the build fix does **not** add missing component support or guarantee Alexa fan range commands work.
+## Features
 
-The 7 Unity tests validate speed conversion and relay selection, not live cloud/Alexa transport. For actual 3-speed motor RPM on a two-wire fan, use a suitable PWM motor driver; the relays here select lab outputs only.
+- **Manual Button Control:** Four buttons control the fan speed (`OFF`, `Low / 33%`, `Normal / 66%`, `High / 100%`).
+- **Alexa Voice Control:** Uses the `Alexa.PowerLevelController` interface so you can say *"Alexa, set the smart fan to 50%"* or *"Alexa, increase the smart fan by 10%"*.
+- **Cloud State Synchronization:** Uses an AWS IoT Core **Thing Shadow** so physical button presses update the cloud and voice commands update the physical relays.
+- **Safety & Level Shifting:** Uses a `TXS0108E` 3.3V-to-5V logic level converter to safely drive a 3-channel 5V relay module from the ESP32.
 
-### Existing project quick fix
+---
 
-If your prior project folder is `C:\ESP32Projects\SmartFanRangeFix`, run `APPLY_COMPILE_FIX.ps1` from this new extracted project folder and supply that path as `-Target`. It backs up the target's `src/main.c` and replaces **only that source file**, preserving existing `src/app_secrets.h`, PlatformIO configuration, and other user files.
+## Hardware Requirements
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\APPLY_COMPILE_FIX.ps1 -Target "C:\ESP32Projects\SmartFanRangeFix"
-cd "C:\ESP32Projects\SmartFanRangeFix"
-pio test
-pio check -e sinric_lab --skip-packages
-pio run -e sinric_lab
-```
+### Breadboard Prototype
+- **1× ESP32 DevKit** (`az-delivery-devkit-v4`)
+- **4× Tactile buttons** and jumper wires
+- **1× 3-channel (or 3× 1-channel) 5V Relay Module** (5V DC input to drive 230V AC output)
+- **1× Logic Level Converter** (3.3V to 5V, e.g., AZ-Delivery `TXS0108E`)
+- **1× 5V Power Supply** (e.g., ELEGOO breadboard power supply module)
 
+### Final Fan Build (Optional)
+- **1× 3-Speed Desk Fan** (e.g., Daewoo 12-inch table fan)
+- **1× Mini AC-to-DC Power Supply** (e.g., AZ-Delivery 220V to 5V module)
+- Universal PCB, wires, headers, and soldering equipment
 
-This builds on `SmartFan_SPEED_1_2_3_ALEXA_FIXED`. It retains the ESP-IDF/PlatformIO configuration, ESP32 GPIO wiring, two ESP32 environments, 2 MB flash layout, Wi-Fi connection, and physical buttons. It **does not** contain Wi-Fi or Sinric Pro credentials.
+> **⚠️ High-Voltage Safety Warning:** Assembling the final build requires working with mains voltage (220V/230V AC). Take all necessary precautions and consider adding RC snubbers (e.g., Okaya XE1201) across the relays to protect against inductive kickback from the fan motor.
 
-## Why On/Off can work while fan level gives "offline" or "Device did not handle request"
+### Pin Wiring
 
-Sinric Pro has **different actions** for Fan speed:
-- **`setRangeValue`** — typical **Fan/FanUS level 1, 2, 3** action; official sample messages document `setRangeValue` for Fan.
-- **`setPowerLevel`** — percentage capability (`0...100`), used by the ESP-IDF component's **Fan example** and the original firmware.
+| Component | Function | ESP32 GPIO |
+| :--- | :--- | :--- |
+| Button 0 (`APP_BTN0`) | OFF (`0%`) | `GPIO19` |
+| Button 1 (`APP_BTN1`) | Low Speed (`33%`) | `GPIO18` |
+| Button 2 (`APP_BTN2`) | Normal Speed (`66%`) | `GPIO5` |
+| Button 3 (`APP_BTN3`) | High Speed (`100%`) | `GPIO17` |
+| Logic Converter (`APP_OE`) | Output Enable (`OE`) | `GPIO27` |
+| Relay 1 (`APP_RELAY1`) | Low Speed (`33%`) | `GPIO32` |
+| Relay 2 (`APP_RELAY2`) | Normal Speed (`66%`) | `GPIO33` |
+| Relay 3 (`APP_RELAY3`) | High Speed (`100%`) | `GPIO25` |
 
-A request whose action is `setRangeValue` **does not trigger** an `on_power_level` callback, even if that callback correctly maps numbers 1→33%, 2→66%, 3→100%. This is why **the previous "1/2/3 fix" did not fix remote commands for some Sinric Fan devices**.
+---
 
-This revision **optionally registers** a Fan `setRangeValue` handler if your installed Sinric Pro ESP-IDF component actually exports `sinricpro_fan_on_range_value`. The declaration is weak, so it builds with version 1.3.0 even when that symbol is absent. It also retains `setPowerLevel` and `adjustPowerLevel` callbacks. When the component lacks Range support, the firmware **prints an explicit warning** at boot rather than claiming the speed command is supported.
+## Repository Structure
 
-### If the boot log says `lacks setRangeValue Fan API`
-
-This is a **library/capability mismatch**, not a numeric mapping problem. **You must use a compatible Sinric Pro RangeController implementation, or create a Sinric Pro Device Template with Power State + Power Level (0–100) capabilities**, then register/update the fan device in the portal and update its matching Device ID/credentials in `src/app_secrets.h`. Your new power-level-capable device can receive `setPowerLevel` requests handled here. The old Fan level-1/2/3 UI will still send `setRangeValue` until its device type/template changes.
-
-To inspect the actual component headers after build:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\CHECK_SINRIC_SPEED_API.ps1
-```
-
-### Exact mappings in firmware
-
-| Range or percentage input | Logical speed | Relay in lab mode |
-| --- | --- | --- |
-| 0 | Off | none |
-| 1 or 33 | Low, 33% | GPIO32 / Module A IN1 |
-| 2 or 66 | Medium, 66% | GPIO33 / Module A IN2 |
-| 3 or 100 | High, 100% | GPIO25 / Module B IN1 |
-
-The PowerLevel and optional Range callback both use these mappings. `on_range_value` returns a step `1,2,3`, while `on_power_level` returns the resulting `33/66/100` percent as required by its protocol. Physical buttons send `PowerLevelEvent` with `33,66,100` percent. The unverified Range event sender is intentionally not used.
-
-## Alexa voice commands
-
-If your Sinric device exposes a proper **Range** capability, try:
-- “Alexa, set Smart Fan speed to 1.”
-- “Alexa, set Smart Fan speed to 2.”
-- “Alexa, set Smart Fan speed to 3.”
-
-If your device exposes **Power Level** instead, try:
-- “Alexa, set the power on Smart Fan to 33 percent.”
-- “Alexa, set the power on Smart Fan to 66 percent.”
-- “Alexa, set the power on Smart Fan to 100 percent.”
-
-These phrases depend on the actual Sinric Pro device's **Alexa capability**. Firmware cannot parse arbitrary Alexa wording; Alexa interprets the voice request and sends an action supported by the linked device. After changing capabilities, disable/re-enable the Sinric Pro skill or remove and rediscover the old fan in the Alexa app if it still reports offline.
-
-**If the serial monitor shows `Signature verification failed` instead of a `REMOTE` callback, check that the device uses the current App Key + Secret and that the connected Alexa skill is linked to the correct Sinric account.** Firmware cannot skip authentication.
-
-## Real two-wire DC fan hardware limitation
-
-Three relays alone **do not** create three real motor speeds for a two-wire DC fan. `sinric_lab` switches three independent relay outputs as a LAB DEMONSTRATION. `sinric_dc` turns the same fan ON/OFF using Module A Channel 1 for all nonzero logical levels. To change actual RPM, add a motor-driver/PWM speed controller rated for your DC motor and use appropriate PWM-capable firmware. Never connect a motor directly to an ESP32 GPIO.
-
-## How to build
-
-Extract to a folder without spaces, e.g. `C:\ESP32Projects\SmartFan_RANGE_POWERLEVEL_DIAGNOSTIC_FIX`, and open that exact folder in VS Code:
-
-```powershell
-Copy-Item .\src\app_secrets.h.example .\src\app_secrets.h
-notepad .\src\app_secrets.h
-pio project config
-pio test
-pio check -e sinric_lab --skip-packages
-pio run -e sinric_lab
-powershell -ExecutionPolicy Bypass -File .\CHECK_SINRIC_SPEED_API.ps1
+```text
+.
+├── README.md
+├── docs/
+│   └── DOCUMENTATION.md
+├── aws/
+│   ├── lambda_function.py
+│   ├── fan1_responses.py
+│   ├── lambda_trust_policy.json
+│   ├── lambda_permissions.json
+│   └── myhome_fan1_policy.json
+├── lib/
+│   ├── aws/
+│   │   ├── app_aws.c
+│   │   └── app_aws.h
+│   ├── hw/
+│   │   ├── app_hw.c
+│   │   └── app_hw.h
+│   └── wifi/
+│       ├── app_wifi.c
+│       └── app_wifi.h
+├── src/
+│   ├── CMakeLists.txt
+│   └── main.c
+├── platformio.ini
+├── sdkconfig
+└── tmp/                      # Git-ignored! Store AWS certs/keys here locally
+    ├── AmazonRootCA1.pem
+    ├── certificate.pem.crt
+    ├── private.pem.key
+    └── public.pem.key
 ```
 
-Do not paste live credentials into chat. Close Serial Monitor before upload:
+---
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\UPLOAD_FAN.ps1 -Environment sinric_lab
+## Quick Start
+
+### 1. Cloud Setup (AWS & Alexa)
+1. Create an Alexa Smart Home skill named **`myhome_smartfan`** in the [Alexa Developer Console](https://developer.amazon.com/alexa/console/ask).
+2. Create an IAM role (`smartfan_lambda_role`), policy (`smartfan_lambda_policy`), and Lambda function (`smartfan_handler` / `smartfan_lambda`) using the AWS CLI.
+3. Add the Alexa Smart Home skill ID as the Lambda trigger and paste the Lambda ARN as the skill's **Default endpoint**.
+4. Configure **Account Linking** in the Alexa console using your Login with Amazon security profile, then enable `myhome_smartfan` at [alexa.amazon.com](https://alexa.amazon.com/).
+5. Create an AWS IoT Core Thing named **`myhome_fan1`**, attach its policy, and download the device certificates and `AmazonRootCA1.pem`.
+6. Deploy `lambda_function.py` and `fan1_responses.py`, then run **Discover Devices** in Alexa.
+
+*(See [docs/DOCUMENTATION.md](docs/DOCUMENTATION.md) for the exact AWS CLI commands and JSON policies.)*
+
+### 2. Firmware Setup (PlatformIO)
+1. Place your AWS Thing certificates and `AmazonRootCA1.pem` into the `tmp/` folder at the project root (do **not** commit `tmp/` to GitHub).
+2. Ensure external libraries from [Packt ESP32 IoT Repository](https://github.com/PacktPublishing/Internet-of-Things-with-ESP32/tree/main/common) are located at `../../common/esp-idf-lib/components`.
+3. Activate PlatformIO and export your environment variables:
+   
+```bash
+   source ~/.platformio/penv/bin/activate
+   aws iot describe-endpoint --endpoint-type iot:Data-ATS
+
+   export AWS_ENDPOINT='"<your_endpoint>"'
+   export WIFI_SSID='"<your_ssid>"'
+   export WIFI_PASS='"<your_password>"'
+   
+```
+4. Build, flash, and monitor:
+   
+```bash
+   pio run -t upload && pio device monitor
+   
 ```
 
-After a successful upload, open a monitor on the correct port. Test portal speed changes and watch for `REMOTE RANGE setRangeValue` or `REMOTE POWERLEVEL setPowerLevel`. If neither appears but On/Off does, verify the Sinric device's Range/PowerLevel capability matches what this component can handle.
+---
 
-## Verification
+## Testing
 
-The relay mapping and both input representations are unit-tested with a host C compiler. C syntax is checked with ESP-IDF interface stubs. Full Windows PlatformIO, Cloud, and Alexa integration **cannot** be verified in this environment. The optional Range callback is only registered if the installed library actually provides it.
-
-## Test documentation
-
-[PlatformIO results](documentation/README.md)
-
+1. **Physical High Speed:** Press button on `GPIO17` → Relay 3 turns **ON** and AWS Thing Shadow updates `powerlevel` to `100`.
+2. **Physical OFF:** Press button on `GPIO19` → All relays turn **OFF** and AWS Thing Shadow updates `powerlevel` to `0`.
+3. **Alexa Voice Command:** In the Alexa Developer Console simulator, type **`set smart fan to 50`** → Middle relay (`GPIO33`) turns **ON** and AWS Thing Shadow updates `powerlevel` to `66`.
