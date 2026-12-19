@@ -103,3 +103,8 @@ After a successful upload, open a monitor on the correct port. Test portal speed
 ## Verification
 
 The relay mapping and both input representations are unit-tested with a host C compiler. C syntax is checked with ESP-IDF interface stubs. Full Windows PlatformIO, Cloud, and Alexa integration **cannot** be verified in this environment. The optional Range callback is only registered if the installed library actually provides it.
+
+## Test documentation
+
+[PlatformIO results](documentation/README.md)
+
